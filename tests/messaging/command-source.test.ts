@@ -4,10 +4,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Load the real CJS pipeline with transport/SDK boundaries replaced. This keeps
 // the regression runnable in checkouts without a globally installed OpenClaw.
-function fixture(text: string, authorized = true, chatId = 'oc_chat', group = false) {
+function fixture(text: string, authorized = true, chatId = 'oc_chat', group = false, overrides: any = {}) {
   const finalized: any[] = [];
   const buffered = vi.fn(async () => {});
-  const normal = vi.fn(async () => ({ queuedFinal: false, counts: { final: 0 } }));
+  const normal = overrides.normal ?? vi.fn(async () => ({ queuedFinal: false, counts: { final: 0 } }));
+  const completeCard = vi.fn();
+  const idleCard = vi.fn();
+  const unregister = vi.fn();
   const detect = vi.fn((body: string) => /^\/(new|reset|stop|status)(?:\s|$)/.test(body));
   const ctx = { content: text, chatId, messageId: 'om_1', senderId: 'ou_sender',
     senderName: 'Sender', chatType: group ? 'group' : 'p2p', mentions: [],
@@ -24,6 +27,7 @@ function fixture(text: string, authorized = true, chatId = 'oc_chat', group = fa
       formatAgentEnvelope: ({ body }: any) => `Envelope: ${body}`,
       dispatchReplyWithBufferedBlockDispatcher: buffered,
       dispatchReplyFromConfig: normal,
+      ...overrides.reply,
     } } },
   };
   const noop = () => {};
@@ -38,13 +42,14 @@ function fixture(text: string, authorized = true, chatId = 'oc_chat', group = fa
     '../../core/synthetic-target.js': { isSyntheticTarget: () => false },
     '../../core/targets.js': { encodeFeishuRouteTarget: () => 'thread-target' },
     '../../channel/chat-queue.js': { threadScopedKey: (key: string) => key,
-      buildQueueKey: () => 'queue-key', registerActiveDispatcher: noop, unregisterActiveDispatcher: noop },
+      buildQueueKey: () => 'queue-key', registerActiveDispatcher: noop, unregisterActiveDispatcher: unregister },
     '../../channel/abort-detect.js': { isLikelyAbortText: (s: string) => s === '/stop', isConversationStopIntent: () => false },
     '../../channel/command-menu.js': { resolveFeishuCommandMenu: async () => undefined },
     '../../card/tool-use-config.js': { resolveToolUseDisplayConfig: async () => ({ showToolUse: false }) },
-    '../../card/tool-use-trace-store.js': { clearToolUseTraceRun: noop },
+    '../../card/tool-use-trace-store.js': { clearToolUseTraceRun: noop, startToolUseTraceRun: noop },
     '../../card/reply-dispatcher.js': { createFeishuReplyDispatcher: () => ({
-      dispatcher: { waitForIdle: async () => {} }, replyOptions: {}, markFullyComplete: noop, markDispatchIdle: noop,
+      dispatcher: overrides.dispatcher ?? { waitForIdle: async () => {} }, replyOptions: {},
+      markFullyComplete: completeCard, markDispatchIdle: idleCard,
     }) },
     './dispatch-context.js': { buildDispatchContext: () => dc, resolveThreadSessionKey: async () => dc.threadSessionKey },
     './bot-content.js': { resolveFeishuReplyRouting: async () => ({}), resolveBotPeerForMention: () => undefined },
@@ -60,9 +65,11 @@ function fixture(text: string, authorized = true, chatId = 'oc_chat', group = fa
   }
   const builders = load('dispatch-builders');
   deps['./dispatch-builders.js'] = builders;
+  deps['./reply-dispatch-lifecycle.js'] = load('reply-dispatch-lifecycle');
   deps['./dispatch-commands.js'] = load('dispatch-commands');
   const dispatch = load('dispatch');
-  return { finalized, buffered, normal, detect, dc, builders,
+  return { finalized, buffered, normal, detect, dc, builders, completeCard, idleCard, unregister,
+    permission: () => deps['./dispatch-commands.js'].dispatchPermissionNotification(dc, { grantUrl: 'https://example.test' }),
     run: () => dispatch.dispatchToAgent({ ctx, account: dc.account, commandAuthorized: authorized,
       mediaPayload: {}, historyLimit: 0, chatHistories: new Map() }) };
 }
@@ -112,5 +119,58 @@ describe('text command source reaches core finalization', () => {
       messageSid: 'om_1:permission-error', wasMentioned: false,
     });
     expect(payload.CommandSource).toBeUndefined();
+  });
+});
+
+describe('low-level dispatch owns core settlement', () => {
+  function host() {
+    let cleanupPending = true;
+    const tasks = [async () => { cleanupPending = false; }];
+    const dispatcher = { waitForIdle: vi.fn(async () => {}), markComplete: vi.fn() };
+    const reply = { settleReplyDispatcher: vi.fn(async ({ dispatcher, onSettled }: any) => {
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      for (const task of tasks.splice(0)) await task();
+      await onSettled?.();
+    }) };
+    return { dispatcher, reply, pending: () => cleanupPending };
+  }
+  it('releases registered cleanup before reporting normal dispatch complete', async () => {
+    const h = host();
+    const f = fixture('hello', true, 'oc_chat', false, h);
+    await f.run();
+    expect(h.reply.settleReplyDispatcher).toHaveBeenCalledOnce();
+    expect(h.pending()).toBe(false);
+    expect(h.dispatcher.markComplete).toHaveBeenCalledOnce();
+    expect(f.completeCard).toHaveBeenCalledOnce();
+    expect(f.idleCard).toHaveBeenCalledOnce();
+    expect(f.unregister).toHaveBeenCalledWith('queue-key');
+  });
+  it('settles failed dispatch and unregisters the active dispatcher', async () => {
+    const h = host();
+    const error = new Error('resolver failed');
+    const f = fixture('hello', true, 'oc_chat', false, {
+      ...h, normal: vi.fn(async () => { throw error; }),
+    });
+    await expect(f.run()).rejects.toBe(error);
+    expect(h.pending()).toBe(false);
+    expect(f.completeCard).toHaveBeenCalledOnce();
+    expect(f.idleCard).toHaveBeenCalledOnce();
+    expect(f.unregister).toHaveBeenCalledOnce();
+  });
+  it('also settles permission notification dispatchers', async () => {
+    const h = host();
+    const f = fixture('/new', true, 'oc_chat', false, h);
+    await f.permission();
+    expect(h.pending()).toBe(false);
+    expect(h.reply.settleReplyDispatcher).toHaveBeenCalledOnce();
+    expect(f.completeCard).toHaveBeenCalledOnce();
+  });
+  it('does not wrap system commands which already own buffered settlement', async () => {
+    const h = host();
+    const f = fixture('/new', true, 'oc_chat', false, h);
+    await f.run();
+    expect(f.buffered).toHaveBeenCalledOnce();
+    expect(h.reply.settleReplyDispatcher).not.toHaveBeenCalled();
   });
 });
