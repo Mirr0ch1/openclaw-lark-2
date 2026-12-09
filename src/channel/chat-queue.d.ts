@@ -31,6 +31,8 @@ export declare function enqueueFeishuChatTask(params: {
     accountId: string;
     chatId: string;
     threadId?: string;
+    /** Independent FIFO lanes; defaults to ordinary messages. */
+    lane?: 'normal' | 'commands' | 'control';
     task: () => Promise<void>;
     /**
      * Per-task cap in ms. Defaults to 5 minutes; `0` (or a non-finite value)

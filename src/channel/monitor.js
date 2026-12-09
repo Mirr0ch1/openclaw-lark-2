@@ -83,6 +83,12 @@ async function monitorSingleAccount(params) {
         accountId,
         chatHistories,
         messageDedup,
+        isControlCommand: (text) => {
+            const commands = lark_client_1.LarkClient.runtime?.channel?.commands;
+            return typeof commands?.isControlCommandMessage === 'function'
+                ? Boolean(commands.isControlCommandMessage(text, params.cfg))
+                : false;
+        },
         runtime,
         log,
         error,
@@ -110,10 +116,7 @@ async function monitorSingleAccount(params) {
             hasProcessed: (dedupeKey, namespace) => messageDedup.hasRecent(dedupeKey, namespace),
             isControlCommand: (text) => {
                 try {
-                    const commands = lark_client_1.LarkClient.runtime?.channel?.commands;
-                    return typeof commands?.isControlCommandMessage === 'function'
-                        ? Boolean(commands.isControlCommandMessage(text, params.cfg))
-                        : false;
+                    return ctx.isControlCommand(text);
                 }
                 catch {
                     return false;
