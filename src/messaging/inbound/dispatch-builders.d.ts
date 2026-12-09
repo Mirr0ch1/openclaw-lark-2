@@ -63,6 +63,8 @@ export declare function buildInboundPayload(dc: DispatchContext, opts: {
     bodyForAgent: string;
     rawBody: string;
     commandBody: string;
+    /** Set only for detected IM text commands; authorization remains separate. */
+    commandSource?: 'text';
     originatingTo?: string;
     senderName: string;
     senderId: string;

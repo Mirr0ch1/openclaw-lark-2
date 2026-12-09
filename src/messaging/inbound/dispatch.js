@@ -359,11 +359,17 @@ async function dispatchToAgent(params) {
             threadId: dc.ctx.threadId,
         })
         : undefined;
+    // Command identity must reach finalizeInboundContext, not just select the
+    // delivery style below. Core 12.4 uses it before reply-turn acquisition.
+    const isCommentFlow = (0, comment_target_1.isCommentTarget)(dc.ctx.chatId);
+    const isCommand = !isCommentFlow &&
+        dc.core.channel.commands.isControlCommandMessage(params.ctx.content, dc.accountScopedCfg);
     const ctxPayload = (0, dispatch_builders_1.buildInboundPayload)(dc, {
         body: combinedBody,
         bodyForAgent,
         rawBody: params.ctx.content,
         commandBody: params.ctx.content,
+        commandSource: isCommand ? 'text' : undefined,
         originatingTo,
         senderName: params.ctx.senderName ?? params.ctx.senderId,
         senderId: params.ctx.senderId,
@@ -393,7 +399,6 @@ async function dispatchToAgent(params) {
     //     patterns in practice, and sendCardFeishu/sendMessageFeishu can't
     //     deliver to comment:... targets.
     const contentTrimmed = (params.ctx.content ?? '').trim();
-    const isCommentFlow = (0, comment_target_1.isCommentTarget)(dc.ctx.chatId);
     const isDoctorCommand = !isCommentFlow && /^\/feishu[_ ]doctor\s*$/i.test(contentTrimmed);
     const isAuthCommand = !isCommentFlow && /^\/feishu[_ ](?:auth|onboarding)\s*$/i.test(contentTrimmed);
     const isStartCommand = !isCommentFlow && /^\/feishu[_ ]start\s*$/i.test(contentTrimmed);
@@ -492,8 +497,6 @@ async function dispatchToAgent(params) {
     // 8. Dispatch: system command vs. normal message
     //    Comment targets always go to normal dispatch — system command
     //    delivery uses sendMessageFeishu which can't reach comment threads.
-    const isCommand = !isCommentFlow &&
-        dc.core.channel.commands.isControlCommandMessage(params.ctx.content, dc.accountScopedCfg);
     // Resolve per-group skill filter (per-group > default "*")
     const skillFilter = dc.isGroup ? (params.groupConfig?.skills ?? params.defaultGroupConfig?.skills) : undefined;
     if (isCommand) {
