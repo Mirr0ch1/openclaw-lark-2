@@ -18,6 +18,7 @@ const presentation_delivery_1 = require("../../card/presentation-delivery.js");
 const tool_use_trace_store_1 = require("../../card/tool-use-trace-store.js");
 const send_1 = require("../outbound/send.js");
 const dispatch_builders_1 = require("./dispatch-builders.js");
+const reply_dispatch_lifecycle_1 = require("./reply-dispatch-lifecycle.js");
 const log = (0, lark_logger_1.larkLogger)('inbound/dispatch-commands');
 // ---------------------------------------------------------------------------
 // Permission error notification
@@ -64,16 +65,20 @@ async function dispatchPermissionNotification(dc, permissionError, replyToMessag
         },
     });
     dc.log(`feishu[${dc.account.accountId}]: dispatching permission error notification to agent`);
-    await dc.core.channel.reply.dispatchReplyFromConfig({
-        ctx: permCtx,
-        cfg: dc.globalConfig,
+    await (0, reply_dispatch_lifecycle_1.withFeishuReplyDispatcher)(dc.core, {
         dispatcher: permDispatcher,
-        replyOptions: permReplyOptions,
-        usePublishedModelRuntime: true,
+        run: () => dc.core.channel.reply.dispatchReplyFromConfig({
+            ctx: permCtx,
+            cfg: dc.globalConfig,
+            dispatcher: permDispatcher,
+            replyOptions: permReplyOptions,
+            usePublishedModelRuntime: true,
+        }),
+        onSettled: () => {
+            markPermComplete();
+            markPermIdle();
+        },
     });
-    await permDispatcher.waitForIdle();
-    markPermComplete();
-    markPermIdle();
 }
 // ---------------------------------------------------------------------------
 // System command dispatch

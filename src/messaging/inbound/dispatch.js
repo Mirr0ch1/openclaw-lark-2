@@ -38,6 +38,7 @@ const send_1 = require("../outbound/send.js");
 const bot_content_1 = require("./bot-content.js");
 const dispatch_commands_1 = require("./dispatch-commands.js");
 const dispatch_builders_1 = require("./dispatch-builders.js");
+const reply_dispatch_lifecycle_1 = require("./reply-dispatch-lifecycle.js");
 const sentinel_store_1 = require("./sentinel-store.js");
 const dispatch_context_1 = require("./dispatch-context.js");
 const mention_1 = require("./mention.js");
@@ -241,29 +242,26 @@ async function dispatchNormalMessage(dc, ctxPayload, routing, chatHistories, his
         ? (fn) => (0, bot_peer_context_1.runWithBotPeerContext)(botPeer, fn)
         : (fn) => fn();
     try {
-        const { queuedFinal, counts } = await withBotPeer(() => dc.core.channel.reply.dispatchReplyFromConfig({
-            ctx: ctxPayload,
-            cfg: dc.globalConfig,
+        const { queuedFinal, counts } = await withBotPeer(() => (0, reply_dispatch_lifecycle_1.withFeishuReplyDispatcher)(dc.core, {
             dispatcher,
-            replyOptions: {
-                ...replyOptions,
-                abortSignal: abortController.signal,
-                ...(skillFilter ? { skillFilter } : {}),
+            run: () => dc.core.channel.reply.dispatchReplyFromConfig({
+                ctx: ctxPayload,
+                cfg: dc.globalConfig,
+                dispatcher,
+                replyOptions: {
+                    ...replyOptions,
+                    abortSignal: abortController.signal,
+                    ...(skillFilter ? { skillFilter } : {}),
+                },
+                usePublishedModelRuntime: true,
+            }),
+            // Keep the card writable until delivery AND core cleanup finish.
+            // Core runs this on success and failure, after draining the dispatcher.
+            onSettled: () => {
+                markFullyComplete();
+                markDispatchIdle();
             },
-            usePublishedModelRuntime: true,
         }));
-        // Wait for all enqueued deliver() calls in the SDK's sendChain to
-        // complete before marking the dispatch as done.  Without this,
-        // dispatchReplyFromConfig() may return while the final deliver() is
-        // still pending in the Promise chain, causing markFullyComplete() to
-        // block it and leaving completedText incomplete — which in turn makes
-        // the streaming card's final update show truncated content.
-        //
-        // Run under withBotPeer too so any deliveries flushed during waitForIdle
-        // still see the peer context.
-        await withBotPeer(() => dispatcher.waitForIdle());
-        markFullyComplete();
-        markDispatchIdle();
         // Clean up consumed history entries
         if (dc.isGroup && historyKey && chatHistories) {
             (0, reply_history_1.clearHistoryEntriesIfEnabled)({
@@ -359,11 +357,17 @@ async function dispatchToAgent(params) {
             threadId: dc.ctx.threadId,
         })
         : undefined;
+    // Command identity must reach finalizeInboundContext, not just select the
+    // delivery style below. Core 12.4 uses it before reply-turn acquisition.
+    const isCommentFlow = (0, comment_target_1.isCommentTarget)(dc.ctx.chatId);
+    const isCommand = !isCommentFlow &&
+        dc.core.channel.commands.isControlCommandMessage(params.ctx.content, dc.accountScopedCfg);
     const ctxPayload = (0, dispatch_builders_1.buildInboundPayload)(dc, {
         body: combinedBody,
         bodyForAgent,
         rawBody: params.ctx.content,
         commandBody: params.ctx.content,
+        commandSource: isCommand ? 'text' : undefined,
         originatingTo,
         senderName: params.ctx.senderName ?? params.ctx.senderId,
         senderId: params.ctx.senderId,
@@ -393,7 +397,6 @@ async function dispatchToAgent(params) {
     //     patterns in practice, and sendCardFeishu/sendMessageFeishu can't
     //     deliver to comment:... targets.
     const contentTrimmed = (params.ctx.content ?? '').trim();
-    const isCommentFlow = (0, comment_target_1.isCommentTarget)(dc.ctx.chatId);
     const isDoctorCommand = !isCommentFlow && /^\/feishu[_ ]doctor\s*$/i.test(contentTrimmed);
     const isAuthCommand = !isCommentFlow && /^\/feishu[_ ](?:auth|onboarding)\s*$/i.test(contentTrimmed);
     const isStartCommand = !isCommentFlow && /^\/feishu[_ ]start\s*$/i.test(contentTrimmed);
@@ -492,8 +495,6 @@ async function dispatchToAgent(params) {
     // 8. Dispatch: system command vs. normal message
     //    Comment targets always go to normal dispatch — system command
     //    delivery uses sendMessageFeishu which can't reach comment threads.
-    const isCommand = !isCommentFlow &&
-        dc.core.channel.commands.isControlCommandMessage(params.ctx.content, dc.accountScopedCfg);
     // Resolve per-group skill filter (per-group > default "*")
     const skillFilter = dc.isGroup ? (params.groupConfig?.skills ?? params.defaultGroupConfig?.skills) : undefined;
     if (isCommand) {

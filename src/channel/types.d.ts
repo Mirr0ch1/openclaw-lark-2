@@ -41,6 +41,8 @@ export interface MonitorContext {
     accountId: string;
     chatHistories: Map<string, HistoryEntry[]>;
     messageDedup: MessageDedup;
+    /** Host command detection for scheduling; authorization remains in the handler. */
+    isControlCommand?: (text: string) => boolean;
     /** Per-account inbound debouncer; present only when debounceMs > 0. */
     inboundDebouncer?: InboundDebouncer;
     /**

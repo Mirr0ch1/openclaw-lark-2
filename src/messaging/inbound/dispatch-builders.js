@@ -140,6 +140,10 @@ function buildInboundPayload(dc, opts) {
         BodyForAgent: opts.bodyForAgent,
         RawBody: opts.rawBody,
         CommandBody: opts.commandBody,
+        // 12.4 defaults an unspecified source to a normal message, even when
+        // CommandBody is /new. Mark detected text commands before finalization
+        // so core can apply activeRunSafe admission without claiming a reply turn.
+        CommandSource: opts.commandSource,
         From: dc.feishuFrom,
         To: dc.feishuTo,
         SessionKey: dc.threadSessionKey ?? dc.route.sessionKey,

@@ -66,6 +66,7 @@ const synthetic_message_1 = require("../messaging/inbound/synthetic-message.js")
 const chat_info_cache_1 = require("../core/chat-info-cache.js");
 const message_lookup_1 = require("../messaging/shared/message-lookup.js");
 const chat_queue_1 = require("./chat-queue.js");
+const queue_lane_1 = require("./queue-lane.js");
 const abort_detect_1 = require("./abort-detect.js");
 const interactive_dispatch_1 = require("./interactive-dispatch.js");
 const elog = (0, lark_logger_1.larkLogger)('channel/event-handlers');
@@ -113,6 +114,7 @@ async function dispatchFeishuMessage(ctx, event, processingClaim, admissionLifec
     const msgId = event.message?.message_id ?? 'unknown';
     const chatId = event.message?.chat_id ?? '';
     const threadId = event.message?.thread_id || event.message?.root_id || undefined;
+    const lane = (0, queue_lane_1.resolveFeishuQueueLane)(event, ctx.lark.botOpenId, ctx.isControlCommand);
     if (admissionLifecycle?.abortSignal?.aborted) {
         await admissionLifecycle.onAbandoned?.();
         return;
@@ -123,6 +125,7 @@ async function dispatchFeishuMessage(ctx, event, processingClaim, admissionLifec
             accountId,
             chatId,
             threadId,
+            lane,
             onTaskTimeout: (key, timeoutMs) => {
                 log(`feishu[${accountId}]: per-chat task exceeded ${timeoutMs}ms cap (key=${key}); evicting from queue so later same-key messages can proceed (#70133)`);
             },
@@ -150,7 +153,7 @@ async function dispatchFeishuMessage(ctx, event, processingClaim, admissionLifec
                 }
             },
         });
-        log(`feishu[${accountId}]: message ${msgId} in chat ${chatId}${threadId ? ` thread ${threadId}` : ''} — ${status}`);
+        log(`feishu[${accountId}]: message ${msgId} in chat ${chatId}${threadId ? ` thread ${threadId}` : ''} — ${status} (lane=${lane})`);
         if (admissionLifecycle) {
             // Debounced flush: the fan-in's `adoptAll` commits the replay claims
             // (including this entry's) only AFTER transport adoption. Committing
@@ -250,7 +253,7 @@ async function handleMessageEvent(ctx, data) {
             // it so a rapid burst merges into one turn. The claim is handed to
             // the debouncer, which settles it (commit/release) at flush time.
             const debouncer = ctx.inboundDebouncer;
-            if (debouncer) {
+            if (debouncer && (0, queue_lane_1.resolveFeishuQueueLane)(event, botOpenId, ctx.isControlCommand) === 'normal') {
                 const entry = {
                     event,
                     processingClaim: dedupeClaim.handle,

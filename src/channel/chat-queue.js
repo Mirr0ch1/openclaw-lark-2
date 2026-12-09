@@ -32,6 +32,10 @@ const DEFAULT_TASK_TIMEOUT_MS = 5 * 60 * 1000;
 /** Node's setTimeout ceiling; larger finite values would clamp to 1ms. */
 const MAX_TIMER_TIMEOUT_MS = 2147483647;
 const chatQueues = new Map();
+// Keep separate maps rather than suffixing keys: provider IDs cannot collide
+// with a synthetic ':commands' suffix, and active-dispatcher keys stay stable.
+const commandQueues = new Map();
+const controlQueues = new Map();
 const activeDispatchers = new Map();
 /**
  * Append `:thread:{threadId}` suffix when threadId is present.
@@ -78,16 +82,17 @@ async function boundedRun(key, task, taskTimeoutMs, onTaskTimeout) {
     });
 }
 function enqueueFeishuChatTask(params) {
-    const { accountId, chatId, threadId, task, taskTimeoutMs, onTaskTimeout } = params;
+    const { accountId, chatId, threadId, task, taskTimeoutMs, onTaskTimeout, lane = 'normal' } = params;
     const key = buildQueueKey(accountId, chatId, threadId);
-    const prev = chatQueues.get(key) ?? Promise.resolve();
-    const status = chatQueues.has(key) ? 'queued' : 'immediate';
+    const queues = lane === 'control' ? controlQueues : lane === 'commands' ? commandQueues : chatQueues;
+    const prev = queues.get(key) ?? Promise.resolve();
+    const status = queues.has(key) ? 'queued' : 'immediate';
     const wrapped = () => boundedRun(key, task, taskTimeoutMs, onTaskTimeout);
     const taskPromise = prev.then(wrapped, wrapped);
-    chatQueues.set(key, taskPromise);
+    queues.set(key, taskPromise);
     const cleanup = () => {
-        if (chatQueues.get(key) === taskPromise) {
-            chatQueues.delete(key);
+        if (queues.get(key) === taskPromise) {
+            queues.delete(key);
         }
     };
     taskPromise.then(cleanup, cleanup);
@@ -96,5 +101,7 @@ function enqueueFeishuChatTask(params) {
 /** @internal Test-only: reset all queue and dispatcher state. */
 function _resetChatQueueState() {
     chatQueues.clear();
+    commandQueues.clear();
+    controlQueues.clear();
     activeDispatchers.clear();
 }
