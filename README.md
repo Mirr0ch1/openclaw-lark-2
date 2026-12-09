@@ -297,6 +297,23 @@ openclaw plugins enable openclaw-lark-2 --accept-capabilities
 ## 更新日志
 
 <details open>
+<summary><b>Fork 修复</b> · 2026-12-09 · 修复 OpenClaw 2026.12.4 下的 /new、回复清理与控制命令排队</summary>
+
+本次保留插件版本号 `2026.10.15`，以下修复通过 Fork 提交交付。
+
+**修复**
+
+- **命令身份**：在构建核心入站上下文前识别文本命令，并传入 `CommandSource: "text"`，让核心正确应用控制命令的 `activeRunSafe` 规则；保留原有授权结果。
+- **回复清理**：普通回复和权限通知使用宿主的回复生命周期包装，在成功及异常路径执行投递后清理，避免回复已发送但旧生命周期占用未释放，导致后续 `/new` 等待收尾超时；为缺少新接口的宿主保留回退路径。
+- **独立队列**：普通消息、系统命令和停止消息分别排队。`/new`、`/reset` 不再等待普通长任务，`/stop` 也不被命令队列阻塞。保留账号、聊天、话题隔离、去重和原有权限校验；普通消息继续按原顺序处理。
+
+**验证**：41 项相关检查通过，覆盖命令元数据、清理成功及异常路径、队列隔离和顺序；另使用 OpenClaw 2026.12.4 的实际核心函数隔离验证命令分支与清理凭据释放。上述结果不代表全量测试或所有宿主版本的运行验收。
+
+**提交**：[命令来源 8b3ddb6](https://github.com/xinnhui/openclaw-lark-2/commit/8b3ddb65a234cf92faed3b8dbf6f6b9662b90b15) · [回复清理 abdf8fe](https://github.com/xinnhui/openclaw-lark-2/commit/abdf8fe55a3f3f9fa149ae3534ead100696d3726) · [队列隔离 cf5891d](https://github.com/xinnhui/openclaw-lark-2/commit/cf5891d6ca2462480e2dbe7cd5c0cc14eb6ece1f)
+
+</details>
+
+<details open>
 <summary><b>2026.10.14</b> · 2026-10-27 · 评审修复：出站载荷不再丢媒体与回复目标，入站路径补上核心能力适配</summary>
 
 **修复**
